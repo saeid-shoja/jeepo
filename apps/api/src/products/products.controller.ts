@@ -2,7 +2,13 @@ import { Body, Controller, Delete, Get, Param, Patch, Post, Query, Request } fro
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { Public } from '../auth/custom.decorator';
 import { SWAGGER_BEARER_KEY } from '../swagger';
-import { CreateProductDto, FindProductsQueryDto, ReportProductDto, UpdateProductDto } from './dto';
+import {
+  CreateProductDto,
+  FindProductsQueryDto,
+  FindRelatedProductsQueryDto,
+  ReportProductDto,
+  UpdateProductDto,
+} from './dto';
 import { ProductsService } from './products.service';
 
 @ApiTags('Products')
@@ -42,8 +48,9 @@ export class ProductsController {
 
   @Public()
   @Get(':id/related')
-  findRelated(@Param('id') id: string) {
-    return this.productsService.findRelated(id);
+  findRelated(@Param('id') id: string, @Query() query: FindRelatedProductsQueryDto) {
+    const batch = query.batch === '1' ? 1 : query.batch === '2' ? 2 : undefined;
+    return this.productsService.findRelated(id, batch);
   }
 
   @Public()

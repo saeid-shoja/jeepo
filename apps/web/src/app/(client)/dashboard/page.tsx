@@ -197,6 +197,7 @@ function DashboardContent() {
 
         <TabsContent value="products">
           <ProfileProductsTab
+            key={user.id}
             enabled={activeTab === 'products'}
             onListingsChanged={refreshProfile}
           />

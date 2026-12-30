@@ -27,27 +27,36 @@ type ProductListingPremiumActionsProps = {
     strengthenedUntil?: string | null;
   };
   onUpdated: () => void | Promise<void>;
+  /**
+   * Boost credits already known by the parent (dashboard tab). When provided we
+   * never fetch `/users/profile` per card, which used to fire one request for
+   * every ad on the page.
+   */
+  boostCredits?: number;
 };
 
 export function ProductListingPremiumActions({
   product,
   onUpdated,
+  boostCredits: boostCreditsProp,
 }: ProductListingPremiumActionsProps) {
   const router = useRouter();
   const [boostChoiceOpen, setBoostChoiceOpen] = useState(false);
   const [paymentOpen, setPaymentOpen] = useState(false);
-  const [boostCredits, setBoostCredits] = useState(0);
+  const [fetchedBoostCredits, setFetchedBoostCredits] = useState(0);
   const [usingCredit, setUsingCredit] = useState(false);
 
   const canUsePremium = product.status === 'ACTIVE' && !product.isAuction;
+  const boostCredits = boostCreditsProp ?? fetchedBoostCredits;
 
   useEffect(() => {
-    if (!canUsePremium) return;
+    // Only when the parent could not supply the value (e.g. other call sites).
+    if (boostCreditsProp !== undefined || !canUsePremium) return;
     api.users
       .profile()
-      .then((profile) => setBoostCredits(profile.boostCredits ?? 0))
-      .catch(() => setBoostCredits(0));
-  }, [canUsePremium, product.id]);
+      .then((profile) => setFetchedBoostCredits(profile.boostCredits ?? 0))
+      .catch(() => setFetchedBoostCredits(0));
+  }, [boostCreditsProp, canUsePremium]);
 
   if (!canUsePremium) return null;
 
@@ -63,7 +72,7 @@ export function ProductListingPremiumActions({
       await api.products.applyBoostCredit(product.id);
       toast.success('آگهی با امتیاز رایگان پله شد');
       setBoostChoiceOpen(false);
-      setBoostCredits((prev) => Math.max(0, prev - 1));
+      setFetchedBoostCredits((prev) => Math.max(0, prev - 1));
       await onUpdated();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'استفاده از امتیاز ناموفق بود');

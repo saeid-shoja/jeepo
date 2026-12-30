@@ -139,11 +139,15 @@ export const api = {
         totalPages: number;
       }>(`/products${qs}`, { signal: init?.signal });
     },
-    get: (id: string) => request<any>(`/products/${id}`),
-    related: (id: string, init?: { signal?: AbortSignal }) =>
-      request<{ products: any[] }>(`/products/${id}/related`, {
-        signal: init?.signal,
-      }),
+    get: (id: string, init?: { signal?: AbortSignal }) =>
+      request<any>(`/products/${id}`, { signal: init?.signal }),
+    related: (id: string, batch?: 1 | 2, init?: { signal?: AbortSignal }) =>
+      request<{ products: any[]; hasMore?: boolean }>(
+        `/products/${id}/related${batch ? `?batch=${batch}` : ''}`,
+        {
+          signal: init?.signal,
+        },
+      ),
     listingQuota: () =>
       request<{
         activeCount: number;
@@ -373,8 +377,45 @@ export const api = {
 
   users: {
     profile: () => request<any>('/users/profile'),
-    products: () => request<any[]>('/users/products'),
+    /** Legacy: every ad at once. Prefer `productsPage`. */
+    products: () => request<any[]>('/users/products?all=true'),
+    /** One page of the signed-in user's ads. */
+    productsPage: (
+      params: { page?: number; limit?: number; scope?: 'ALL' | 'ACTIVE' | 'PENDING' | 'ARCHIVED' },
+      init?: { signal?: AbortSignal },
+    ) => {
+      const query = new URLSearchParams();
+      if (params.page) query.set('page', String(params.page));
+      if (params.limit) query.set('limit', String(params.limit));
+      if (params.scope) query.set('scope', params.scope);
+      const qs = query.toString();
+      return request<{
+        products: any[];
+        total: number;
+        page: number;
+        limit: number;
+        totalPages: number;
+      }>(`/users/products${qs ? `?${qs}` : ''}`, { signal: init?.signal });
+    },
     seller: (id: string) => request<any>(`/users/sellers/${id}`),
+    /** One page of a seller's public (ACTIVE) ads. */
+    sellerProductsPage: (
+      id: string,
+      params: { page?: number; limit?: number },
+      init?: { signal?: AbortSignal },
+    ) => {
+      const query = new URLSearchParams();
+      if (params.page) query.set('page', String(params.page));
+      if (params.limit) query.set('limit', String(params.limit));
+      const qs = query.toString();
+      return request<{
+        products: any[];
+        total: number;
+        page: number;
+        limit: number;
+        totalPages: number;
+      }>(`/users/sellers/${id}/products${qs ? `?${qs}` : ''}`, { signal: init?.signal });
+    },
     updateProfile: (data: any) =>
       request<any>('/users/profile', {
         method: 'PATCH',

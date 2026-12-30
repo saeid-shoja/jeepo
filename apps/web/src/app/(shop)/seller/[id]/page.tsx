@@ -1,15 +1,26 @@
 'use client';
 
+import { formatProductLocationWithProvince, timeAgo } from '@offroad/shared';
 import {
-  formatProductLocationWithProvince,
-  formatSellerRatingLabel,
-  timeAgo,
-} from '@offroad/shared';
-import { BadgeCheck, Calendar, Flag, MapPin, Package, Phone, Store, User } from 'lucide-react';
+  BadgeCheck,
+  Calendar,
+  Flag,
+  MapPin,
+  Package,
+  PackageSearch,
+  Store,
+  User,
+} from 'lucide-react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import { type ReactNode, useEffect, useState } from 'react';
+import { ProductCard } from '@/components/shop/product-card';
+import { ProductsLoadMore } from '@/components/shop/products-load-more';
 import { SellerRatingBadge } from '@/components/shop/seller-rating-badge';
 import { api } from '@/lib/api';
+import { getRestorePagesLoaded, setListPagesLoaded } from '@/lib/list-scroll-restore';
+import { useInfiniteList } from '@/lib/use-infinite-list';
+import { useRestoreListScroll } from '@/lib/use-restore-list-scroll';
 
 type PublicSeller = {
   id: string;
@@ -28,6 +39,10 @@ type PublicSeller = {
   showListingCount: boolean;
 };
 
+/** Two rows of cards on desktop, one on phones — one viewport per request. */
+const SELLER_PAGE_SIZE = 12;
+const SKELETON_KEYS = Array.from({ length: SELLER_PAGE_SIZE }, (_, i) => `sk-${i}`);
+
 export default function SellerProfilePage() {
   const { id } = useParams<{ id: string }>();
   const [seller, setSeller] = useState<PublicSeller | null>(null);
@@ -42,6 +57,35 @@ export default function SellerProfilePage() {
       .catch(() => setSeller(null))
       .finally(() => setLoading(false));
   }, [id]);
+
+  const fetchPage = async (page: number, signal: AbortSignal) => {
+    const res = await api.users.sellerProductsPage(
+      id!,
+      { page, limit: SELLER_PAGE_SIZE },
+      { signal },
+    );
+    return { items: res.products as any[], totalPages: res.totalPages };
+  };
+
+  const {
+    items: products,
+    initialLoading,
+    loadingMore,
+    hasMore,
+    loadError,
+    loadMore,
+  } = useInfiniteList<any>({
+    queryKey: `seller:${id}:${SELLER_PAGE_SIZE}`,
+    enabled: Boolean(id),
+    fetchPage,
+    getItemId: (item) => String(item.id),
+    // Cached per seller page: coming back to this profile paints instantly.
+    cacheKey: `seller:${id}:products:${SELLER_PAGE_SIZE}`,
+    initialPagesToLoad: getRestorePagesLoaded(),
+    onPageChange: setListPagesLoaded,
+  });
+
+  useRestoreListScroll(Boolean(id) && !initialLoading && products.length > 0);
 
   if (loading) {
     return <div className="text-muted-foreground px-4 py-16 text-center">در حال بارگذاری...</div>;
@@ -72,7 +116,6 @@ export default function SellerProfilePage() {
           rating={seller.rating}
           verifiedSeller={seller.verifiedSeller}
         />
-        {/* <p className="text-muted-foreground text-sm">{formatSellerRatingLabel(seller.rating)}</p> */}
       </div>
 
       <dl className="divide-y rounded-xl border">
@@ -123,6 +166,60 @@ export default function SellerProfilePage() {
           />
         ) : null}
       </dl>
+
+      {/* Ads load per page as the visitor scrolls, and are cached per seller. */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between gap-2">
+          <h2 className="text-lg font-bold">آگهی‌های {seller.name}</h2>
+          {seller.showListingCount && seller.activeListingsCount != null ? (
+            <span className="text-muted-foreground text-xs">
+              {seller.activeListingsCount.toLocaleString('fa-IR')} آگهی فعال
+            </span>
+          ) : null}
+        </div>
+
+        {initialLoading && products.length === 0 ? (
+          <div className="grid grid-cols-2 gap-4">
+            {SKELETON_KEYS.map((key) => (
+              <div key={key} className="bg-muted aspect-4/5 animate-pulse rounded-sm" />
+            ))}
+          </div>
+        ) : products.length > 0 ? (
+          <>
+            <div className="grid grid-cols-2 gap-4">
+              {products.map((product) => (
+                <ProductCard key={product.id} product={product} />
+              ))}
+            </div>
+            <ProductsLoadMore
+              hasMore={hasMore}
+              loadingMore={loadingMore}
+              loadError={loadError}
+              onLoadMore={loadMore}
+              enabled={!initialLoading}
+            />
+          </>
+        ) : loadError ? (
+          <div className="text-muted-foreground flex flex-col items-center gap-3 py-10 text-center">
+            <p className="text-sm">بارگذاری آگهی‌ها ناموفق بود.</p>
+            <ProductsLoadMore
+              hasMore
+              loadingMore={false}
+              loadError
+              onLoadMore={loadMore}
+              enabled={false}
+            />
+          </div>
+        ) : (
+          <div className="text-muted-foreground rounded-lg border-2 border-dashed border-gray-300 py-12 text-center">
+            <PackageSearch className="mx-auto h-10 w-10 text-gray-300" />
+            <p className="mt-3 text-sm">این فروشنده در حال حاضر آگهی فعالی ندارد</p>
+            <Link href="/products" className="text-primary mt-2 inline-block text-sm">
+              مشاهده بازارچه
+            </Link>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect } from 'react';
+import { disableBrowserScrollRestoration } from '@/lib/list-scroll-restore';
 import { useAuthStore } from '@/stores/auth-store';
 import { useCategoriesStore } from '@/stores/categories-store';
 
@@ -10,6 +11,9 @@ export function StoreInitializer() {
   const fetchCategories = useCategoriesStore((s) => s.fetch);
 
   useEffect(() => {
+    // Set once for the whole app: lists restore their own scroll position on
+    // back navigation, so the browser must not also snap the page to the top.
+    disableBrowserScrollRestoration();
     void hydrate();
     void fetchCategories();
   }, [hydrate, fetchCategories]);

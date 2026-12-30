@@ -24,7 +24,7 @@ export default async function ProductDetailPage({ params }: Props) {
   return (
     <>
       {product && <JsonLd data={buildProductJsonLd(product)} />}
-      <ProductDetailClient />
+      <ProductDetailClient initialProduct={product} />
     </>
   );
 }

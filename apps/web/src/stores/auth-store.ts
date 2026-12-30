@@ -2,6 +2,7 @@
 
 import { create } from 'zustand';
 import { api } from '@/lib/api';
+import { dropCachedListsByPrefix } from '@/lib/list-cache';
 
 export type User = {
   id: string;
@@ -102,6 +103,7 @@ export const useAuthStore = create<AuthState>((set) => ({
 
   logout: () => {
     localStorage.removeItem('token');
+    dropCachedListsByPrefix('dashboard:products:');
     set({ user: null });
   },
 

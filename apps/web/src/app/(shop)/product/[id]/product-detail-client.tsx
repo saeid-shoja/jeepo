@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { AddToCartButton } from '@/components/cart/add-to-cart-button';
 import { StartProductChatButton } from '@/components/chat/start-product-chat-button';
@@ -53,6 +53,7 @@ import { api } from '@/lib/api';
 import { canStartProductChat, isClientProduct, isShopProduct } from '@/lib/product-advertiser';
 import { getSituationLabel, resolveProductSituation } from '@/lib/product-utils';
 import { canViewerPurchase } from '@/lib/purchasable';
+import type { ServerProduct } from '@/lib/server-api';
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/stores/auth-store';
 
@@ -67,12 +68,17 @@ function SpecRow({ label, value }: SpecItem) {
   );
 }
 
-export function ProductDetailClient() {
+export function ProductDetailClient({ initialProduct }: { initialProduct: ServerProduct | null }) {
   const { id } = useParams<{ id: string }>();
   const router = useRouter();
   const { user, loading: authLoading } = useAuth();
-  const [product, setProduct] = useState<any>(null);
-  const [loading, setLoading] = useState(true);
+  const initialProductRequestRef = useRef<{
+    id: string;
+    hadToken: boolean;
+    authRefreshAttempted: boolean;
+  } | null>(null);
+  const [product, setProduct] = useState<any>(initialProduct);
+  const [loading, setLoading] = useState(!initialProduct);
   const [deleting, setDeleting] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [quantity, setQuantity] = useState(1);
@@ -82,15 +88,71 @@ export function ProductDetailClient() {
   const [safetyOpen, setSafetyOpen] = useState(false);
   const [guaranteeOpen, setGuaranteeOpen] = useState(false);
 
+  /** Use the server-rendered product first; fetch on the client only as a fallback. */
   useEffect(() => {
-    if (!id || authLoading) return;
+    if (!id) return;
+
+    if (initialProduct?.id === id) {
+      initialProductRequestRef.current = {
+        id,
+        hadToken: false,
+        authRefreshAttempted: false,
+      };
+      setProduct(initialProduct);
+      setLoading(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    initialProductRequestRef.current = {
+      id,
+      hadToken: Boolean(localStorage.getItem('token')),
+      authRefreshAttempted: false,
+    };
+    setProduct(null);
     setLoading(true);
     api.products
+      .get(id, { signal: controller.signal })
+      .then((data) => {
+        if (controller.signal.aborted) return;
+        setProduct(data);
+      })
+      .catch(() => {
+        if (controller.signal.aborted) return;
+        setProduct(null);
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+
+    return () => controller.abort();
+  }, [id, initialProduct]);
+
+  // The server product is public; authenticated viewers need one request for
+  // private fields such as seller contact and ownership.
+  useEffect(() => {
+    const initialRequest = initialProductRequestRef.current;
+    if (
+      !id ||
+      authLoading ||
+      !user ||
+      product?.id !== id ||
+      !initialRequest ||
+      initialRequest.id !== id ||
+      initialRequest.hadToken ||
+      initialRequest.authRefreshAttempted
+    ) {
+      return;
+    }
+
+    initialRequest.authRefreshAttempted = true;
+    api.products
       .get(id)
-      .then(setProduct)
-      .catch(() => setProduct(null))
-      .finally(() => setLoading(false));
-  }, [id, authLoading]);
+      .then((data) => setProduct(data))
+      .catch(() => {
+        // Keep the public payload already on screen.
+      });
+  }, [id, authLoading, product?.id, user]);
 
   useEffect(() => {
     if (product?.id) {
@@ -563,7 +625,7 @@ export function ProductDetailClient() {
         </div>
       </div>
 
-      <RelatedProductsStrip productId={product.id ?? id} />
+      <RelatedProductsStrip key={product.id ?? id} productId={product.id ?? id} />
 
       <TransactionSafetyDialog open={safetyOpen} onOpenChange={setSafetyOpen} />
       <GuaranteeInfoDialog open={guaranteeOpen} onOpenChange={setGuaranteeOpen} />

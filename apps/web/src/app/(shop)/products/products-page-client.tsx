@@ -3,7 +3,7 @@
 import { SITE_NAME_FA } from '@offroad/shared';
 import { SlidersHorizontal } from 'lucide-react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ScrollToTopButton } from '@/components/layout/scroll-to-top-button';
 import { ProductCard } from '@/components/shop/product-card';
 import {
@@ -133,12 +133,25 @@ export function ProductsPageClient() {
 
   useRestoreListScroll(!initialLoading && products.length > 0);
 
+  /**
+   * Scroll to top only on a *fresh* visit (arriving from the menu). Coming back
+   * from a product page keeps the restored position, and a filter/tab change
+   * jumps up instantly instead of animating over a freshly rebuilt list.
+   */
+  const arrivedByBackRef = useRef<boolean | null>(null);
+  if (arrivedByBackRef.current === null && typeof window !== 'undefined') {
+    arrivedByBackRef.current =
+      hasPendingListScrollForCurrentPath() ||
+      ((window.history.state as { idx?: number } | null)?.idx ?? 0) > 0;
+  }
+
   useEffect(() => {
+    if (arrivedByBackRef.current) return;
     if (hasPendingListScrollForCurrentPath()) return;
     if (listScrollKey().startsWith('/products')) {
-      window.scrollTo({ top: 0, left: 0, behavior: 'smooth' });
+      window.scrollTo({ top: 0, left: 0, behavior: 'auto' });
     }
-  }, []);
+  }, [queryKey]);
 
   const handleApplyFilters = () => {
     setMobileFiltersOpen(false);

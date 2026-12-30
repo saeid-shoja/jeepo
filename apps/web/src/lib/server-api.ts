@@ -52,7 +52,7 @@ export type ServerCategory = {
 };
 
 export async function fetchProduct(id: string) {
-  return serverFetch<ServerProduct>(`/products/${id}`, { revalidate: 1800 });
+  return serverFetch<ServerProduct>(`/products/${id}`, { revalidate: 60 });
 }
 
 export async function fetchProductsForSitemap(limit = 500) {

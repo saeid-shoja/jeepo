@@ -16,9 +16,15 @@ import { ListingPremiumPaymentDialog } from '@/components/form/premium-listing-p
 import { DeleteListingDialog } from '@/components/profile/delete-listing-dialog';
 import { ProductListingPremiumActions } from '@/components/profile/product-listing-premium-actions';
 import { ProductCard } from '@/components/shop/product-card';
+import { ProductsLoadMore } from '@/components/shop/products-load-more';
 import { Button } from '@/components/ui/button';
 import { api } from '@/lib/api';
+import { dropCachedList, dropCachedListsByPrefix } from '@/lib/list-cache';
+import { getRestorePagesLoaded, setListPagesLoaded } from '@/lib/list-scroll-restore';
 import { buildPaymentPageUrl } from '@/lib/payment-url';
+import { useInfiniteList } from '@/lib/use-infinite-list';
+import { useRestoreListScroll } from '@/lib/use-restore-list-scroll';
+import { useAuth } from '@/stores/auth-store';
 
 type ProfileProductsTabProps = {
   enabled: boolean;
@@ -36,57 +42,126 @@ type PendingDeleteState = {
   title: string;
 };
 
+type ListingQuota = {
+  unlimitedListings?: boolean;
+  freeLimit?: number | null;
+  activeCount?: number;
+  newLimit?: number | null;
+  activeNewCount?: number;
+  /** Same field as `users.profile().boostCredits`, used by the premium actions. */
+  boostCredits?: number;
+};
+
+/** One row of cards per view on phones, ~two rows on desktop. */
+const PROFILE_PAGE_SIZE = 12;
+const PROFILE_LIST_CACHE_PREFIX = 'dashboard:products';
+const QUOTA_CACHE_PREFIX = 'dashboard:quota';
+
+const SKELETON_KEYS = Array.from({ length: PROFILE_PAGE_SIZE }, (_, i) => `sk-${i}`);
+
+/** Read the cached quota so the counters render before the request returns. */
+function readCachedQuota(cacheKey: string): ListingQuota | null {
+  try {
+    const raw = sessionStorage.getItem(cacheKey);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { savedAt: number; quota: ListingQuota };
+    if (Date.now() - parsed.savedAt > 5 * 60 * 1000) return null;
+    return parsed.quota;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedQuota(cacheKey: string, quota: ListingQuota) {
+  try {
+    sessionStorage.setItem(cacheKey, JSON.stringify({ savedAt: Date.now(), quota }));
+  } catch {
+    // ignore quota / private mode
+  }
+}
+
 export function ProfileProductsTab({ enabled, onListingsChanged }: ProfileProductsTabProps) {
   const router = useRouter();
-  const [products, setProducts] = useState<any[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { user } = useAuth();
+  const cacheKey = user?.id
+    ? `${PROFILE_LIST_CACHE_PREFIX}:${user.id}:${PROFILE_PAGE_SIZE}`
+    : `${PROFILE_LIST_CACHE_PREFIX}:anonymous:${PROFILE_PAGE_SIZE}`;
+  const quotaCacheKey = user?.id ? `${QUOTA_CACHE_PREFIX}:${user.id}` : null;
+  const [quota, setQuota] = useState<ListingQuota>(
+    () => (quotaCacheKey ? readCachedQuota(quotaCacheKey) : null) ?? {},
+  );
   const [reactivatingId, setReactivatingId] = useState<string | null>(null);
   const [pendingPayment, setPendingPayment] = useState<PendingPaymentState | null>(null);
-  const [listingFreeLimit, setListingFreeLimit] = useState(FREE_CLIENT_LISTING_LIMIT);
-  const [activeListingsCount, setActiveListingsCount] = useState(0);
-  const [newListingLimit, setNewListingLimit] = useState(FREE_CLIENT_NEW_LISTING_LIMIT);
-  const [activeNewListingsCount, setActiveNewListingsCount] = useState(0);
-  const [unlimitedListings, setUnlimitedListings] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<PendingDeleteState | null>(null);
   const [deleting, setDeleting] = useState(false);
 
-  const loadProducts = useCallback(() => {
-    setLoading(true);
-    return api.users
-      .products()
-      .then((items) => {
-        setProducts(items);
-        onListingsChanged?.();
-      })
-      .catch(() => setProducts([]))
-      .finally(() => setLoading(false));
-  }, [onListingsChanged]);
+  const unlimitedListings = Boolean(quota.unlimitedListings);
+  const listingFreeLimit = quota.freeLimit ?? FREE_CLIENT_LISTING_LIMIT;
+  const activeListingsCount = quota.activeCount ?? 0;
+  const newListingLimit = quota.newLimit ?? FREE_CLIENT_NEW_LISTING_LIMIT;
+  const activeNewListingsCount = quota.activeNewCount ?? 0;
 
-  const refreshListingQuota = useCallback(() => {
+  const fetchPage = useCallback(async (page: number, signal: AbortSignal) => {
+    const res = await api.users.productsPage({ page, limit: PROFILE_PAGE_SIZE }, { signal });
+    return { items: res.products as any[], totalPages: res.totalPages };
+  }, []);
+
+  const getItemId = useCallback((item: any) => String(item.id), []);
+
+  const {
+    items: products,
+    initialLoading,
+    loadingMore,
+    hasMore,
+    loadError,
+    loadMore,
+    refresh,
+  } = useInfiniteList<any>({
+    queryKey: cacheKey,
+    enabled: enabled && Boolean(user?.id),
+    fetchPage,
+    getItemId,
+    cacheKey,
+    // Coming back from a product page: reload the pages the user had scrolled.
+    initialPagesToLoad: getRestorePagesLoaded(),
+    onPageChange: setListPagesLoaded,
+  });
+
+  // Restore the exact card the user opened, instead of jumping to the top.
+  useRestoreListScroll(enabled && !initialLoading && !loadingMore && products.length > 0);
+
+  const refreshListingQuota = useCallback((cacheKey: string) => {
     return api.products
       .listingQuota()
-      .then((quota) => {
-        setUnlimitedListings(Boolean(quota.unlimitedListings));
-        setListingFreeLimit(quota.freeLimit ?? FREE_CLIENT_LISTING_LIMIT);
-        setActiveListingsCount(quota.activeCount ?? 0);
-        setNewListingLimit(quota.newLimit ?? FREE_CLIENT_NEW_LISTING_LIMIT);
-        setActiveNewListingsCount(quota.activeNewCount ?? 0);
+      .then((next) => {
+        setQuota(next);
+        writeCachedQuota(cacheKey, next);
       })
       .catch(() => {
-        setUnlimitedListings(false);
-        setListingFreeLimit(FREE_CLIENT_LISTING_LIMIT);
-        setActiveListingsCount(0);
-        setNewListingLimit(FREE_CLIENT_NEW_LISTING_LIMIT);
-        setActiveNewListingsCount(0);
+        setQuota({});
       });
   }, []);
 
   useEffect(() => {
-    if (enabled) {
-      void loadProducts();
-      void refreshListingQuota();
+    if (!user?.id || !quotaCacheKey) {
+      setQuota({});
+      return;
     }
-  }, [enabled, loadProducts, refreshListingQuota]);
+
+    setQuota(readCachedQuota(quotaCacheKey) ?? {});
+    if (!enabled) return;
+    // The list itself is cached by useInfiniteList; the quota is 4 cheap counts.
+    void refreshListingQuota(quotaCacheKey);
+  }, [enabled, quotaCacheKey, refreshListingQuota, user?.id]);
+
+  /** After a write: invalidate this list's cache, reload page 1, refresh counts. */
+  const afterListingChanged = useCallback(async () => {
+    if (!user?.id || !quotaCacheKey) return;
+    dropCachedList(cacheKey);
+    dropCachedListsByPrefix(`${PROFILE_LIST_CACHE_PREFIX}:${user.id}:`);
+    await Promise.all([refresh(), refreshListingQuota(quotaCacheKey)]);
+    onListingsChanged?.();
+  }, [cacheKey, onListingsChanged, quotaCacheKey, refresh, refreshListingQuota, user?.id]);
 
   const goToListingPayment = (productId: string) => {
     router.push(buildPaymentPageUrl(productId, PAYMENT_PURPOSES.LISTING_FEE));
@@ -102,16 +177,14 @@ export function ProfileProductsTab({ enabled, onListingsChanged }: ProfileProduc
           listingFee: result.listingFee,
           paymentDueAt: result.paymentDueAt,
         });
-        if (result.freeLimit) setListingFreeLimit(result.freeLimit);
-        if (result.activeCount != null) setActiveListingsCount(result.activeCount);
         toast.info(
           `شما ${(result.activeCount ?? activeListingsCount).toLocaleString('fa-IR')} آگهی فعال دارید (سقف رایگان: ${(result.freeLimit ?? listingFreeLimit).toLocaleString('fa-IR')}). برای فعال‌سازی مجدد باید هزینه ثبت آگهی را بپردازید.`,
         );
-        await Promise.all([loadProducts(), refreshListingQuota()]);
+        await afterListingChanged();
         return;
       }
       toast.success('آگهی با موفقیت فعال شد');
-      await Promise.all([loadProducts(), refreshListingQuota()]);
+      await afterListingChanged();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'فعال‌سازی آگهی ناموفق بود');
     } finally {
@@ -126,7 +199,7 @@ export function ProfileProductsTab({ enabled, onListingsChanged }: ProfileProduc
       await api.products.delete(pendingDelete.productId);
       toast.success('آگهی حذف شد');
       setPendingDelete(null);
-      await Promise.all([loadProducts(), refreshListingQuota()]);
+      await afterListingChanged();
     } catch (err: unknown) {
       toast.error(err instanceof Error ? err.message : 'حذف آگهی ناموفق بود');
     } finally {
@@ -134,11 +207,29 @@ export function ProfileProductsTab({ enabled, onListingsChanged }: ProfileProduc
     }
   };
 
-  if (loading) {
-    return <div className="py-16 text-center text-gray-500">در حال بارگذاری...</div>;
+  const quotaLine = (
+    <p className="text-muted-foreground mb-3 text-xs sm:text-sm">
+      آگهی فعال: {activeListingsCount.toLocaleString('fa-IR')}/
+      {unlimitedListings ? 'نامحدود' : listingFreeLimit.toLocaleString('fa-IR')} رایگان · آگهی نو:{' '}
+      {activeNewListingsCount.toLocaleString('fa-IR')}/
+      {unlimitedListings ? 'نامحدود' : newListingLimit.toLocaleString('fa-IR')}
+    </p>
+  );
+
+  if (initialLoading && products.length === 0) {
+    return (
+      <>
+        {quotaLine}
+        <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
+          {SKELETON_KEYS.map((key) => (
+            <div key={key} className="bg-muted aspect-4/5 animate-pulse rounded-sm" />
+          ))}
+        </div>
+      </>
+    );
   }
 
-  if (products.length === 0) {
+  if (products.length === 0 && !loadError) {
     return (
       <div className="rounded-lg border-2 border-dashed border-gray-300 py-16 text-center">
         <PackageSearch className="mx-auto h-12 w-12 text-gray-300" />
@@ -155,19 +246,10 @@ export function ProfileProductsTab({ enabled, onListingsChanged }: ProfileProduc
 
   return (
     <>
-      <p className="text-muted-foreground mb-3 text-xs sm:text-sm">
-        آگهی فعال: {(activeListingsCount ?? 0).toLocaleString('fa-IR')}/
-        {unlimitedListings
-          ? 'نامحدود'
-          : (listingFreeLimit ?? FREE_CLIENT_LISTING_LIMIT).toLocaleString('fa-IR')}{' '}
-        رایگان · آگهی نو: {(activeNewListingsCount ?? 0).toLocaleString('fa-IR')}/
-        {unlimitedListings
-          ? 'نامحدود'
-          : (newListingLimit ?? FREE_CLIENT_NEW_LISTING_LIMIT).toLocaleString('fa-IR')}
-      </p>
+      {quotaLine}
       <div className="grid grid-cols-2 gap-4 md:grid-cols-3 lg:grid-cols-4">
         {products.map((product: any) => (
-          <div key={product.id} className="flex flex-col gap-2">
+          <div key={product.id} data-product-id={product.id} className="flex flex-col gap-2">
             <ProductCard product={product} />
             {product.awaitingAdminApproval && (
               <div className="space-y-1 rounded-md border border-blue-200 bg-blue-50 px-2 py-2 dark:border-blue-900 dark:bg-blue-950/30">
@@ -201,7 +283,11 @@ export function ProfileProductsTab({ enabled, onListingsChanged }: ProfileProduc
                 </Button>
               </div>
             )}
-            <ProductListingPremiumActions product={product} onUpdated={loadProducts} />
+            <ProductListingPremiumActions
+              product={product}
+              onUpdated={refresh}
+              boostCredits={quota.boostCredits}
+            />
             <Button
               type="button"
               size="sm"
@@ -239,6 +325,15 @@ export function ProfileProductsTab({ enabled, onListingsChanged }: ProfileProduc
           </div>
         ))}
       </div>
+
+      {/* Dashboard cards are taller than catalog cards — fetch earlier. */}
+      <ProductsLoadMore
+        hasMore={hasMore}
+        loadingMore={loadingMore}
+        loadError={loadError}
+        onLoadMore={loadMore}
+        enabled={!initialLoading}
+      />
 
       <DeleteListingDialog
         open={pendingDelete !== null}

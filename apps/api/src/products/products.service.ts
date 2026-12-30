@@ -32,6 +32,7 @@ import { TtlCache } from '../common/ttl-cache';
 import { MailService } from '../mail/mail.service';
 import type {
   Advertiser,
+  Prisma,
   ProductSituation,
   VehicleGearbox,
   VehiclePaintCondition,
@@ -143,6 +144,11 @@ export class ProductsService {
 
   invalidateListCache() {
     this.listCache.clear();
+  }
+
+  /** Shared brand label map (already TTL-cached in CategoriesService). */
+  getCarBrandLabelMap(): Promise<Map<string, string>> {
+    return this.categoriesService.getCarBrandLabelMap();
   }
 
   private postedSince(postedWithin: string): Date | null {
@@ -1134,7 +1140,7 @@ export class ProductsService {
   }
 
   /** Same subcategory (newest 15) plus 2 random items from another subcategory. */
-  async findRelated(id: string) {
+  async findRelated(id: string, batch?: 1 | 2) {
     const product = await this.prisma.product.findUnique({
       where: { id },
       select: { id: true, categoryId: true, advertiser: true },
@@ -1149,44 +1155,127 @@ export class ProductsService {
       isAuction: false,
     };
 
-    const relatedRows = await this.prisma.product.findMany({
-      where: relatedWhere,
-      select: productListSelect,
-      orderBy: { listedAt: 'desc' },
-      take: 15,
-    });
+    const baseRows = {
+      status: 'ACTIVE' as const,
+      advertiser: product.advertiser,
+      id: { not: product.id },
+      isAuction: false,
+    };
 
-    const otherGroups = await this.prisma.product.groupBy({
-      by: ['categoryId'],
-      where: {
-        status: 'ACTIVE',
-        advertiser: product.advertiser,
-        categoryId: { not: product.categoryId },
-        id: { not: product.id },
-        isAuction: false,
-      },
-    });
+    /**
+     * Previously this ran a `groupBy` over every ACTIVE row of the advertiser on
+     * each detail-page view, then pulled a 24-row pool with no ordering. Instead
+     * we read a small, ordered random window per sibling category and stop at
+     * the first one that yields something — same output shape, far cheaper.
+     */
+    const unrelatedPool: Prisma.ProductGetPayload<{ select: typeof productListSelect }>[] = [];
+    let relatedRows: Prisma.ProductGetPayload<{ select: typeof productListSelect }>[];
+    let hasMore = false;
 
-    let unrelatedRows: typeof relatedRows = [];
-    if (otherGroups.length > 0) {
-      const pick = otherGroups[Math.floor(Math.random() * otherGroups.length)]!;
-      const pool = await this.prisma.product.findMany({
+    if (batch) {
+      const [relatedCount, sibling] = await Promise.all([
+        this.prisma.product.count({ where: relatedWhere }),
+        this.prisma.product.findFirst({
+          where: { ...baseRows, categoryId: { not: product.categoryId } },
+          select: { categoryId: true },
+        }),
+      ]);
+      const sameCategoryCount = Math.min(relatedCount, 15);
+      const unrelatedCount = sibling ? 2 : 0;
+      const firstBatchSize = Math.ceil((sameCategoryCount + unrelatedCount) / 2);
+      const skip = batch === 1 ? 0 : firstBatchSize;
+      const take =
+        batch === 1
+          ? Math.min(firstBatchSize, sameCategoryCount)
+          : Math.max(0, sameCategoryCount - firstBatchSize);
+
+      const relatedQuery =
+        take > 0
+          ? this.prisma.product.findMany({
+              where: relatedWhere,
+              select: productListSelect,
+              orderBy: { listedAt: 'desc' },
+              skip,
+              take,
+            })
+          : Promise.resolve([]);
+
+      if (batch === 1) {
+        relatedRows = await relatedQuery;
+        hasMore = sameCategoryCount + unrelatedCount > firstBatchSize;
+      } else {
+        const siblingIds = await this.prisma.product.findMany({
+          where: { ...baseRows, categoryId: { not: product.categoryId } },
+          select: { categoryId: true },
+          distinct: ['categoryId'],
+          take: 24,
+        });
+        const shuffledSiblings = siblingIds
+          .map((row) => row.categoryId)
+          .sort(() => Math.random() - 0.5);
+
+        const [rows] = await Promise.all([
+          relatedQuery,
+          (async () => {
+            for (const categoryId of shuffledSiblings) {
+              const pool = await this.prisma.product.findMany({
+                where: { ...baseRows, categoryId },
+                select: productListSelect,
+                orderBy: { listedAt: 'desc' },
+                take: 24,
+              });
+              if (pool.length > 0) {
+                unrelatedPool.push(...shufflePick(pool, 2));
+                return;
+              }
+            }
+          })(),
+        ]);
+        relatedRows = rows;
+      }
+    } else {
+      const siblingIds = await this.prisma.product.findMany({
         where: {
-          status: 'ACTIVE',
-          advertiser: product.advertiser,
-          categoryId: pick.categoryId,
-          id: { not: product.id },
-          isAuction: false,
+          ...baseRows,
+          categoryId: { not: product.categoryId },
         },
-        select: productListSelect,
+        select: { categoryId: true },
+        distinct: ['categoryId'],
         take: 24,
       });
-      unrelatedRows = shufflePick(pool, 2);
+
+      const shuffledSiblings = siblingIds
+        .map((row) => row.categoryId)
+        .sort(() => Math.random() - 0.5);
+
+      const [rows] = await Promise.all([
+        this.prisma.product.findMany({
+          where: relatedWhere,
+          select: productListSelect,
+          orderBy: { listedAt: 'desc' },
+          take: 15,
+        }),
+        (async () => {
+          for (const categoryId of shuffledSiblings) {
+            const pool = await this.prisma.product.findMany({
+              where: { ...baseRows, categoryId },
+              select: productListSelect,
+              orderBy: { listedAt: 'desc' },
+              take: 24,
+            });
+            if (pool.length > 0) {
+              unrelatedPool.push(...shufflePick(pool, 2));
+              return;
+            }
+          }
+        })(),
+      ]);
+      relatedRows = rows;
     }
 
     const brandLabels = await this.categoriesService.getCarBrandLabelMap();
     const products = await Promise.all(
-      [...relatedRows, ...unrelatedRows].map((p) =>
+      [...relatedRows, ...unrelatedPool].map((p) =>
         this.mapProduct(p, {
           viewerUserId: null,
           coverImageOnly: true,
@@ -1196,7 +1285,7 @@ export class ProductsService {
       ),
     );
 
-    return { products };
+    return batch ? { products, hasMore } : { products };
   }
 
   private buildAuctionCreateData(data: CreateProductDto) {

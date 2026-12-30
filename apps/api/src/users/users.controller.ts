@@ -7,6 +7,7 @@ import {
   Param,
   Patch,
   Post,
+  Query,
   Request,
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
@@ -16,7 +17,7 @@ import { MessagesService } from '../messages/messages.service';
 import { PushSubscribeDto, PushUnsubscribeDto } from '../push/dto/push-subscribe.dto';
 import { PushService } from '../push/push.service';
 import { SWAGGER_BEARER_KEY } from '../swagger';
-import { ChangePasswordDto, UpdateProfileDto } from './dto';
+import { ChangePasswordDto, FindUserProductsQueryDto, UpdateProfileDto } from './dto';
 import { UsersService } from './users.service';
 
 @ApiTags('Users')
@@ -42,6 +43,16 @@ export class UsersController {
     return this.usersService.getPublicSeller(id);
   }
 
+  /** Public paged ads of a seller (one page per request). */
+  @Public()
+  @Get('sellers/:id/products')
+  getPublicSellerProducts(@Param('id') id: string, @Query() query: FindUserProductsQueryDto) {
+    return this.usersService.getPublicSellerProducts(id, {
+      page: query.page,
+      limit: query.limit,
+    });
+  }
+
   @Get('push/config')
   getPushConfig() {
     return this.pushService.getConfig();
@@ -62,8 +73,17 @@ export class UsersController {
   }
 
   @Get('products')
-  getUserProducts(@Request() req: { user: { userId: string } }) {
-    return this.usersService.getUserProducts(req.user.userId);
+  getUserProducts(
+    @Request() req: { user: { userId: string } },
+    @Query() query: FindUserProductsQueryDto,
+  ) {
+    // `?all=true` keeps the legacy unpaginated payload for tools/old clients.
+    if (query.all) return this.usersService.getUserProducts(req.user.userId);
+    return this.usersService.getUserProductsPage(req.user.userId, {
+      page: query.page,
+      limit: query.limit,
+      scope: query.scope,
+    });
   }
 
   @Patch('profile')
